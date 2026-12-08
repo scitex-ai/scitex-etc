@@ -122,7 +122,7 @@ wait_key(p)
 the umbrella with `pip install scitex[etc]` to use as
 `scitex.etc` (Python) or `scitex etc ...` (CLI).
 
->Four Freedoms for Research
+>Four Freedoms for Scientific Research
 >
 >0. The freedom to **run** your research anywhere — your machine, your terms.
 >1. The freedom to **study** how every step works — from raw data to final manuscript.
