@@ -1,23 +1,8 @@
 name: release
 
-# Tag-driven release pipeline. The intended operator flow is:
-#
-#     git tag vX.Y.Z && git push origin vX.Y.Z
-#
-# Everything else fires automatically:
-#
-#   1. test          — matrix pytest. Must pass or the pipeline halts;
-#                      nothing is published until tests are green on the
-#                      tagged commit.
-#   2. build         — wheel + sdist, uploaded as workflow artifact.
-#   3. publish       — PyPI via OIDC trusted publisher.
-#   4. release       — GitHub Release with CHANGELOG notes + artifacts.
-#   5. sync-main     — open a develop->main PR (admin-merge) so main
-#                      always equals the latest released commit. Skipped
-#                      if main already matches.
-#
-# Manual re-run: the workflow also accepts a `version` input via
-# workflow_dispatch so you can re-publish without re-tagging.
+# Release tags point to a normally reviewed commit on main. The tag trigger
+# tests and builds that exact commit before PyPI Trusted Publishing. The
+# publisher identity is this workflow filename and the pypi environment.
 
 on:
   push:
@@ -29,27 +14,53 @@ on:
         required: true
         type: string
 
+permissions:
+  contents: read
+
 jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.source.outputs.version }}
+      commit: ${{ steps.source.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve and check the release tag
+        id: source
+        env:
+          RELEASE_INPUT: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF" == refs/tags/* ]]
+            version="${GITHUB_REF#refs/tags/}"
+          else
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REF" == refs/heads/main ]]
+            version="$RELEASE_INPUT"
+          fi
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          commit=$(git rev-parse --verify "refs/tags/${version}^{commit}")
+          git merge-base --is-ancestor "$commit" refs/remotes/origin/main
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            test "$commit" = "$GITHUB_SHA"
+          fi
+          printf 'version=%s\ncommit=%s\n' "$version" "$commit" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: resolve
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
     steps:
-      - name: Resolve version
-        id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            v="${GITHUB_REF#refs/tags/}"
-          else
-            v="${{ inputs.version }}"
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.ver.outputs.version }}
-          fetch-depth: 0
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
@@ -58,43 +69,44 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[all,dev]"
       - name: Run pytest
-        run: |
-          if [ -d tests ]; then
-            pytest tests/ -x
-          else
-            echo "no tests/ directory — skipping pytest"
-          fi
+        run: python -m pytest tests/ -x
 
   build:
-    needs: test
+    needs: [resolve, test]
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.ver.outputs.version }}
     steps:
-      - name: Resolve version
-        id: ver
-        run: |
-          if [ "${{ github.event_name }}" = "push" ]; then
-            v="${GITHUB_REF#refs/tags/}"
-          else
-            v="${{ inputs.version }}"
-          fi
-          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         with:
-          ref: ${{ steps.ver.outputs.version }}
-          fetch-depth: 0
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
       - name: Install build tools
-        run: pip install build
-      - name: Build distribution
-        run: python -m build
+        run: python -m pip install build twine
+      - name: Build and verify the tagged distribution
+        env:
+          RELEASE_TAG: ${{ needs.resolve.outputs.version }}
+        run: |
+          set -euo pipefail
+          python - "$RELEASE_TAG" <<'PY'
+          import sys
+          import tomllib
+
+          with open("pyproject.toml", "rb") as data:
+              version = tomllib.load(data)["project"]["version"]
+          if sys.argv[1] != f"v{version}":
+              sys.exit(f"Release tag {sys.argv[1]} does not match package version {version}")
+          PY
+          python -m build
+          python -m twine check --strict dist/*
       - uses: actions/upload-artifact@v4
         with:
           name: dist
-          path: dist/
+          path: |
+            dist/*.whl
+            dist/*.tar.gz
+          if-no-files-found: error
 
   publish:
     needs: build
@@ -112,22 +124,24 @@ jobs:
       - uses: pypa/gh-action-pypi-publish@release/v1
 
   release:
-    needs: [build, publish]
+    needs: [resolve, build, publish]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      RELEASE_TAG: ${{ needs.resolve.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build.outputs.version }}
+          ref: ${{ needs.resolve.outputs.commit }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist
       - name: Extract release notes from CHANGELOG.md
         run: |
-          VERSION="${{ needs.build.outputs.version }}"
-          VERSION="${VERSION#v}"
+          VERSION="${RELEASE_TAG#v}"
           awk -v v="$VERSION" '
             $0 ~ "^## \\[" v "\\]" {p=1; next}
             p && /^## \[/ {exit}
@@ -140,44 +154,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "${{ needs.build.outputs.version }}" \
-            --title "${{ needs.build.outputs.version }}" \
+          gh release create "$RELEASE_TAG" \
+            --verify-tag \
+            --title "$RELEASE_TAG" \
             --notes-file release-notes.md \
             dist/*
-
-  sync-main:
-    # Open develop->main PR so main always equals the latest released
-    # commit. Leave the PR open when repository merge requirements are pending.
-    needs: publish
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: develop
-      - name: Open develop->main PR if diverged
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -e
-          git fetch origin main
-          AHEAD=$(git rev-list --count origin/main..origin/develop)
-          if [ "$AHEAD" -eq 0 ]; then
-            echo "main already up-to-date with develop."
-            exit 0
-          fi
-          EXISTING=$(gh pr list --base main --head develop --state open --json number --jq '.[0].number // empty')
-          if [ -z "$EXISTING" ]; then
-            PR_URL=$(gh pr create --base main --head develop \
-              --title "release: sync main with develop" \
-              --body "Auto-opened by the release pipeline so main equals the latest released commit.")
-            EXISTING=$(echo "$PR_URL" | grep -oE '[0-9]+$')
-            echo "Created PR #${EXISTING}"
-          else
-            echo "Reusing existing PR #${EXISTING}"
-          fi
-          gh pr merge "$EXISTING" --merge \
-            || echo "Merge requirements pending; PR left open."

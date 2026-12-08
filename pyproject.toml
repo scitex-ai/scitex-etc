@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "scitex-etc"
-version = "0.2.1"
+version = "0.2.2"
 description = "Small cross-cutting utilities: interactive keyboard input (wait_key, count), parameter-grid iteration (count_grids, yield_grids), regex string search (search), and media handling (detect/classify/show)"
 readme = "README.md"
 license = "AGPL-3.0-only"
@@ -47,9 +47,9 @@ all = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/ywatanabe1989/scitex-etc"
-Repository = "https://github.com/ywatanabe1989/scitex-etc"
-Issues = "https://github.com/ywatanabe1989/scitex-etc/issues"
+Homepage = "https://github.com/scitex-ai/scitex-etc"
+Repository = "https://github.com/scitex-ai/scitex-etc"
+Issues = "https://github.com/scitex-ai/scitex-etc/issues"
 Documentation = "https://scitex-etc.readthedocs.io"
 
 [project.entry-points."scitex_dev.docs"]

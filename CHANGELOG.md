@@ -7,6 +7,13 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-09
+
+- Use SciTeX Logging for plain console output from keyboard utilities and
+  media rendering. Report missing MCP support through the logger.
+- Restore the shared CI checks and qualify the exact reviewed main commit
+  before publishing an immutable release tag.
+
 ## [0.2.1]
 
 ### Changed
